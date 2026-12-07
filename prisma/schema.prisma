@@ -1,0 +1,201 @@
+// LandSure AI Prisma Schema (MongoDB)
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  VERIFICATION_OFFICER
+  DATA_ENTRY_OPERATOR
+}
+
+enum RecordStatus {
+  UPLOADED
+  PROCESSING
+  DRAFT
+  PENDING_VERIFICATION
+  VERIFIED
+  REJECTED
+  NEEDS_CORRECTION
+}
+
+enum ValidationStatus {
+  PASSED
+  WARNING
+  FAILED
+}
+
+enum DocumentType {
+  SALE_DEED
+  KHASRA_KHATAUNI
+  PATTA_CERTIFICATE
+  MUTATION_REGISTER
+  SURVEY_SETTLEMENT
+  LAND_TITLE
+}
+
+model User {
+  id            String         @id @default(auto()) @map("_id") @db.ObjectId
+  email         String         @unique
+  name          String
+  passwordHash  String
+  role          Role           @default(DATA_ENTRY_OPERATOR)
+  department    String?
+  designation   String?
+  active        Boolean        @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  recordsUploaded LandRecord[]   @relation("OperatorRecords")
+  verifications   Verification[]
+  auditLogs       AuditLog[]
+  notifications   Notification[]
+}
+
+model LandRecord {
+  id                  String             @id @default(auto()) @map("_id") @db.ObjectId
+  recordNumber        String             @unique // e.g. LR-2026-0042
+  ownerName           String
+  relativeName        String?            // Father / Spouse name
+  relationType        String?            // "Father" | "Spouse" | "Guardian"
+  khasraNumber        String             // Land plot/survey number
+  khataNumber         String             // Account/holding number
+  surveyNumber        String?
+  plotNumber          String?
+  state               String
+  district            String
+  tehsil              String
+  village             String
+  landArea            Float              // In Hectares or Acres
+  areaUnit            String             @default("Acres") // "Acres", "Hectares", "Bigha", "Sq.Ft"
+  landType            String             // "Agricultural", "Residential", "Commercial", "Industrial"
+  ownershipDetails    String?            // "Single Ownership", "Joint Ownership", etc.
+  registrationNumber  String?
+  registrationDate    DateTime?
+  documentDate        DateTime?
+  status              RecordStatus       @default(UPLOADED)
+  confidenceScore     Float              @default(0.0) // Overall OCR/AI confidence 0 - 100
+  lowConfidenceFields String?            // JSON array of field names with low confidence
+  aiSummary           String?            // AI summary note
+  remarks             String?
+
+  createdById         String             @db.ObjectId
+  createdBy           User               @relation("OperatorRecords", fields: [createdById], references: [id])
+
+  documents           UploadedDocument[]
+  extractedData       ExtractedData?
+  validationResult    ValidationResult?
+  verifications       Verification[]
+  auditLogs           AuditLog[]
+  notifications       Notification[]
+
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  @@index([ownerName])
+  @@index([khasraNumber])
+  @@index([khataNumber])
+  @@index([district, village])
+  @@index([status])
+}
+
+model UploadedDocument {
+  id           String       @id @default(auto()) @map("_id") @db.ObjectId
+  landRecordId String       @db.ObjectId
+  landRecord   LandRecord   @relation(fields: [landRecordId], references: [id], onDelete: Cascade)
+  fileName     String
+  fileSize     Int          // in bytes
+  fileType     String       // MIME type (application/pdf, image/jpeg, etc.)
+  fileUrl      String       // path or base64 data url
+  documentType DocumentType @default(KHASRA_KHATAUNI)
+  pageCount    Int          @default(1)
+  ocrStatus    String       @default("COMPLETED") // PENDING, PROCESSING, COMPLETED, FAILED
+  rawOcrText   String?
+  createdAt    DateTime     @default(now())
+
+  @@index([landRecordId])
+}
+
+model ExtractedData {
+  id               String     @id @default(auto()) @map("_id") @db.ObjectId
+  landRecordId     String     @unique @db.ObjectId
+  landRecord       LandRecord @relation(fields: [landRecordId], references: [id], onDelete: Cascade)
+
+  rawFields        String     // JSON containing raw OCR extracted key-values
+  fieldConfidences String     // JSON containing fieldName -> confidence percentage
+  normalizedData   String     // JSON containing validated/normalized structured fields
+  extractionModel  String     @default("LandSure-OCR-v2.4")
+  processingTimeMs Int        @default(1420)
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+}
+
+model ValidationResult {
+  id              String           @id @default(auto()) @map("_id") @db.ObjectId
+  landRecordId    String           @unique @db.ObjectId
+  landRecord      LandRecord       @relation(fields: [landRecordId], references: [id], onDelete: Cascade)
+
+  overallStatus   ValidationStatus @default(PASSED)
+  score           Float            @default(100.0) // 0-100%
+  issuesJson      String           // JSON list of issues: [{code, field, message, severity: 'ERROR'|'WARNING'|'INFO', resolved: boolean}]
+  checksCompleted String           // JSON list of validation checks evaluated
+  evaluatedAt     DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+}
+
+model Verification {
+  id           String     @id @default(auto()) @map("_id") @db.ObjectId
+  landRecordId String     @db.ObjectId
+  landRecord   LandRecord @relation(fields: [landRecordId], references: [id], onDelete: Cascade)
+  officerId    String     @db.ObjectId
+  officer      User       @relation(fields: [officerId], references: [id])
+  action       String     // "APPROVED", "REJECTED", "CORRECTION_REQUESTED"
+  remarks      String?
+  corrections  String?    // JSON diff of what officer corrected if any
+  createdAt    DateTime   @default(now())
+
+  @@index([landRecordId])
+  @@index([officerId])
+}
+
+model AuditLog {
+  id           String      @id @default(auto()) @map("_id") @db.ObjectId
+  userId       String?     @db.ObjectId
+  user         User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userName     String?
+  action       String      // e.g. "RECORD_CREATED", "OCR_PROCESSED", "RECORD_UPDATED", "VERIFIED_APPROVED"
+  recordId     String?     @db.ObjectId
+  record       LandRecord? @relation(fields: [recordId], references: [id], onDelete: SetNull)
+  recordNumber String?
+  details      String?     // human readable summary or JSON payload
+  ipAddress    String?
+  userAgent    String?
+  createdAt    DateTime    @default(now())
+
+  @@index([userId])
+  @@index([recordId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+model Notification {
+  id        String      @id @default(auto()) @map("_id") @db.ObjectId
+  userId    String      @db.ObjectId
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String      // "UPLOAD_COMPLETE", "OCR_DONE", "VERIFICATION_REQUIRED", "RECORD_APPROVED", "RECORD_REJECTED", "CORRECTION_REQUESTED"
+  read      Boolean     @default(false)
+  linkUrl   String?
+  recordId  String?     @db.ObjectId
+  record    LandRecord? @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  createdAt DateTime    @default(now())
+
+  @@index([userId, read])
+}

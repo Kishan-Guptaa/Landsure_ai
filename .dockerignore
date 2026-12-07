@@ -1,0 +1,7 @@
+node_modules
+.next
+.git
+prisma/dev.db
+.tmp-mongo-*
+npm-debug.log*
+.env

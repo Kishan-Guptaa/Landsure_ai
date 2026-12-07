@@ -1,0 +1,45 @@
+services:
+  mongodb:
+    image: mongo:8
+    container_name: landsure-mongodb
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: >
+        mongosh --quiet --eval "
+          try {
+            var s = rs.status();
+            if (s.ok && s.myState === 1) { quit(0); } else { quit(1); }
+          } catch (e) {
+            rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongodb:27017' }] });
+            quit(1);
+          }
+        "
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: landsure-app
+    restart: unless-stopped
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: "mongodb://mongodb:27017/landsure_ai?replicaSet=rs0"
+      JWT_SECRET: "landsure-ai-ultra-secure-secret-key-2026"
+      NODE_ENV: "production"
+      SEED_IF_EMPTY: "true"
+
+volumes:
+  mongo_data:
